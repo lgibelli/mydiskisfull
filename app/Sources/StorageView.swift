@@ -767,7 +767,9 @@ private struct CachePicker: View {
             let would = await CleanFlow.check(items.flatMap { $0.action?.paths ?? [] })
             // Another app quit meanwhile: that one's check says.
             if Task.isCancelled { return }
-            now = would
+            // Not told: what's known to be in use stays so, and the clean-up
+            // itself refuses the rest.
+            if let would { now = would }
             checking = false
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in

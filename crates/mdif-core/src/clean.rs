@@ -1318,6 +1318,55 @@ fn empty_leaving(dir: &Path, leave: &[Vec<&str>]) -> std::io::Result<()> {
     }
 }
 
+/// What `leave` ([`NOT_CACHE`]) names in `dir`, as [`empty`] leaves it.
+fn left_in(dir: &Path, leave: &[&str]) -> Vec<PathBuf> {
+    let folders = |d: &PathBuf| -> Vec<PathBuf> {
+        std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect()
+    };
+    let named = |l: &&str| {
+        l.split('/').fold(vec![dir.to_path_buf()], |at, part| {
+            at.iter()
+                .flat_map(|d| match part {
+                    "*" => folders(d),
+                    name => vec![d.join(name)],
+                })
+                .collect()
+        })
+    };
+    leave
+        .iter()
+        .flat_map(named)
+        .filter(|p| p.symlink_metadata().is_ok())
+        .collect()
+}
+
+/// What local snapshots would still hold of what `step` deletes for good
+/// ([`scan::held_by_snapshots`]), not of what it leaves; 0 for a step whose
+/// space isn't expected back at once.
+///
+/// [`scan::held_by_snapshots`]: crate::scan::held_by_snapshots
+pub fn held_by_snapshots(step: &Step) -> u64 {
+    let held = |p: &Path| crate::scan::held_by_snapshots(p).unwrap_or(0);
+    match step {
+        Step::Delete(path) | Step::EmptyTrash(path) => held(path),
+        Step::RemoveWorktree(f) => held(&f.path),
+        Step::Empty { path, owner } => {
+            let left: u64 = left_in(path, not_cache(owner))
+                .iter()
+                .map(|p| held(p))
+                .sum();
+            held(path).saturating_sub(left)
+        }
+        _ => 0,
+    }
+}
+
 /// Removes a file or a link, never what a link points to. On Windows a link
 /// to a folder (or a junction) is removed as a folder.
 fn remove_link_or_file(path: &Path, kind: std::fs::FileType) -> std::io::Result<()> {
@@ -2580,6 +2629,16 @@ mod tests {
         ] {
             put(jb.join(f));
         }
+        // What stays isn't counted as held by a snapshot.
+        let mut left = left_in(&jb, not_cache("JetBrains"));
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                jb.join("IntelliJIdea2025.2/LocalHistory"),
+                jb.join("PyCharm2024.1/LocalHistory")
+            ]
+        );
         empty(&jb, not_cache("JetBrains")).unwrap();
         assert_eq!(names(&jb), ["IntelliJIdea2025.2", "PyCharm2024.1"]);
         assert_eq!(names(&jb.join("IntelliJIdea2025.2")), ["LocalHistory"]);

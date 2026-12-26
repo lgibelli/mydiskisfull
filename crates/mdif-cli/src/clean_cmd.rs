@@ -88,16 +88,18 @@ pub fn clean(
     }
 
     // The snapshots that keep what's deleted now, when something is.
-    let keeping = if mac && steps.iter().any(|s| deletes(s).is_some()) {
-        mdif_core::apfs::local_snapshots(volume).map_or(0, |l| l.len())
+    let count = || mdif_core::apfs::local_snapshots(volume).map_or(0, |l| l.len());
+    let mut keeping = if mac && steps.iter().any(deletes) {
+        count()
     } else {
         0
     };
-    let held = |s: &Step| {
-        deletes(s)
-            .filter(|_| keeping > 0)
-            .and_then(scan::held_by_snapshots)
-            .unwrap_or(0)
+    let held = |s: &Step, keeping: usize| {
+        if keeping > 0 {
+            clean::held_by_snapshots(s)
+        } else {
+            0
+        }
     };
 
     if dry_run {
@@ -110,7 +112,7 @@ pub fn clean(
             None => true,
         });
         if json_out {
-            let would: Vec<(&Step, u64)> = steps.iter().map(|s| (s, held(s))).collect();
+            let would: Vec<(&Step, u64)> = steps.iter().map(|s| (s, held(s, keeping))).collect();
             let out = would_value(&would, &failed, keeping);
             println!("{}", serde_json::to_string_pretty(&out)?);
         } else {
@@ -172,7 +174,7 @@ pub fn clean(
     let mut broke_off: Vec<PathBuf> = Vec::new();
     let mut still_held = 0;
     for s in &steps {
-        let keeps = held(s);
+        let keeps = held(s, keeping);
         // What goes to the Trash still takes its space there.
         let size = matches!(s, Step::Trash { .. })
             .then(|| scan::freed_by(s.path()))
@@ -232,6 +234,13 @@ pub fn clean(
             changed.push(home.join(docker::FOLDER));
         }
         crate::space_cmd::patch(db, &changed);
+    }
+    // Snapshots deleted with it: only those left hold anything.
+    if still_held > 0 && done.iter().any(|(d, _)| d.how == "released") {
+        keeping = count();
+        if keeping == 0 {
+            still_held = 0;
+        }
     }
     let in_trash: u64 = done.iter().filter_map(|(_, s)| *s).sum();
 
@@ -297,14 +306,13 @@ pub fn clean(
 /// Less than this still held by snapshots isn't worth a line (the app's too).
 const HELD_WORTH_SAYING: u64 = 100_000_000;
 
-/// The folder `s` deletes or empties for good, whose space is expected back
-/// at once.
-fn deletes(s: &Step) -> Option<&Path> {
+/// Whether `s` deletes or empties a folder for good: its space is expected
+/// back at once.
+fn deletes(s: &Step) -> bool {
     matches!(
         s,
         Step::Delete(_) | Step::Empty { .. } | Step::EmptyTrash(_) | Step::RemoveWorktree(_)
     )
-    .then(|| s.path())
 }
 
 fn how(s: &Step) -> &'static str {

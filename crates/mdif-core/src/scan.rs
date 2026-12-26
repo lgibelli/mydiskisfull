@@ -72,6 +72,11 @@ pub struct Totals {
     /// with a clone: where `allocated` may count the same blocks twice.
     #[serde(skip)]
     pub cloned: u64,
+    /// Allocated bytes that only a snapshot shares: freed when it goes, once
+    /// everything here is deleted. Of files with no link outside this folder
+    /// and no blocks a clone may share, so it's at least this.
+    #[serde(skip)]
+    pub held: u64,
     /// Of `allocated`, what clones here count more than once: the blocks
     /// they share with each other, less one copy. Only for this folder as a
     /// whole: a parent's isn't the sum of its folders'.
@@ -99,6 +104,7 @@ impl Totals {
         self.mtime_weighted += o.mtime_weighted;
         self.cold += o.cold;
         self.cloned += o.cloned;
+        self.held += o.held;
     }
 
     /// When the bytes here were last modified, on average (each file
@@ -112,6 +118,9 @@ impl Totals {
     fn add_file(&mut self, e: &Entry, cold_before: i64) {
         self.add_linked(e, cold_before);
         self.private += e.private;
+        if !e.may_share_blocks() {
+            self.held += e.shared();
+        }
     }
 
     /// One file, counted without its private bytes being reclaimable.
@@ -400,22 +409,10 @@ pub fn freed_by(path: &Path) -> Option<u64> {
 }
 
 /// What deleting the folder `path` doesn't free because a local snapshot
-/// still holds it, until the snapshot goes: its shared bytes, less those
-/// that may be shared with a clone and those with a link elsewhere (a file
-/// both cloned and in a snapshot isn't counted, so it's at least this). 0
-/// for a file or nothing, `None` when it can't be read.
+/// still holds it, until the snapshot goes ([`Totals::held`]). 0 for a file
+/// or nothing, `None` when it can't be read.
 pub fn held_by_snapshots(path: &Path) -> Option<u64> {
-    measured(
-        path,
-        |t| {
-            t.allocated
-                .saturating_sub(t.private)
-                .saturating_sub(t.cloned)
-                .saturating_sub(t.linked_elsewhere)
-                .saturating_sub(t.links_unknown)
-        },
-        |_| false,
-    )
+    measured(path, |t| t.held, |_| false)
 }
 
 /// A folder's `total`, or a file's allocated bytes when it `counts`.
@@ -808,17 +805,36 @@ mod tests {
         assert_eq!(freed_by(&modules.join("pkg.js")), Some(0));
         assert_eq!(freed_by(&modules.join("own.js")), Some(MIB));
         assert_eq!(freed_by(&t.path().join("gone")), Some(0));
-        // Held by the store's link, not by a snapshot; nor is a clone.
-        // (Whatever snapshot is taken meanwhile holds files of its own time,
-        // these are newer.)
-        let clone = modules.join("clone.js");
-        let cp = std::process::Command::new("/bin/cp")
-            .arg("-c")
-            .args([&store, &clone])
-            .status();
-        assert!(cp.unwrap().success());
-        assert_eq!(held_by_snapshots(&modules), Some(0));
         assert_eq!(held_by_snapshots(&t.path().join("gone")), Some(0));
+    }
+
+    /// Only what a snapshot alone keeps is said held by it: a link outside
+    /// (pnpm's store) or a clone keeps the blocks whatever the snapshot does.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_a_snapshot_holds_leaves_out_links_and_clones() {
+        let t = tempfile::tempdir().unwrap();
+        write(&t.path().join("f"), 8 * MIB as usize);
+        let mut e = bulk::read_dir(t.path()).unwrap().remove(0);
+        let count = |e: &Entry, linked: bool| {
+            let mut t = Totals::default();
+            if linked {
+                t.add_linked(e, 0);
+            } else {
+                t.add_file(e, 0);
+            }
+            t.held
+        };
+        e.ext_flags = 0;
+        assert_eq!(count(&e, false), 0, "all its own");
+        // In a snapshot: none of it is private any more.
+        e.private = 0;
+        assert_eq!(count(&e, false), 8 * MIB);
+        assert_eq!(count(&e, true), 0, "a link outside keeps it");
+        // EF_MAY_SHARE_BLOCKS: maybe a clone's.
+        e.ext_flags = 1;
+        assert!(e.may_share_blocks());
+        assert_eq!(count(&e, false), 0);
     }
 
     #[cfg(target_os = "macos")]
