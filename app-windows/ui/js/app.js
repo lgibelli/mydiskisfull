@@ -290,6 +290,8 @@ const message = (e) => String(e?.message ?? e);
 
 /** Reads of `mdif tweaks` started: only the last one's answer is kept. */
 let tweaksRead = 0;
+/** A clean-up was done while the disk was being measured: read once more after. */
+let spaceAgain = false;
 
 // -- What the buttons do ---------------------------------------------------------
 
@@ -633,6 +635,7 @@ export const act = {
     notice(n.ok, n.title, n.text, n.stays);
     await act.loadTidies();
     if (r.done.length) {
+      await act.showKeptSpace();
       act.refresh();
       act.measure();
       act.loadSpace(true);
@@ -727,7 +730,11 @@ export const act = {
    * it's measured again behind it.
    */
   async loadSpace(refresh = false) {
-    if (store.spaceBusy) return;
+    if (store.spaceBusy) {
+      // Asked for after a clean-up while one runs: read once more after it.
+      if (refresh) spaceAgain = true;
+      return;
+    }
     store.spaceBusy = true;
     render();
     try {
@@ -752,6 +759,28 @@ export const act = {
       store.spaceBusy = false;
       render();
     }
+    if (spaceAgain) {
+      spaceAgain = false;
+      // What was cleaned meanwhile is in the kept one, unless its folder was
+      // too big for `mdif clean` to measure again.
+      await act.showKeptSpace();
+      if (store.space?.partial) act.loadSpace(true);
+    }
+  },
+
+  /**
+   * The kept breakdown as it is now, at once: `mdif clean` has patched what
+   * it changed into it. Read beside a measurement under way, not after it,
+   * which takes minutes: what's gone would stay listed meanwhile, button and
+   * all, as if nothing had been done.
+   */
+  async showKeptSpace() {
+    if (!store.space) return;
+    const kept = await mdifJson(["space", "--cached"], 60).catch(() => null);
+    // Not over one measured meanwhile.
+    if (!kept || kept.measured < (store.space?.measured ?? 0)) return;
+    store.space = kept;
+    render();
   },
 
   /** What to do about what fills the disk: `mdif suggest` sizes the folders it names. */
@@ -897,6 +926,7 @@ export const act = {
         failed > 0);
     }
     render();
+    await act.showKeptSpace();
     if (done) {
       act.refresh();
       act.measure();
@@ -915,6 +945,9 @@ export const act = {
     try {
       // Removing build output can be hundreds of thousands of files.
       r = await mdifJson(["clean", ...a.paths], 1800);
+      // Busy until the breakdown shows it's gone: its button back beside the
+      // old size would say nothing was done.
+      await act.showKeptSpace();
     } catch (e) {
       notice(false, "Nothing was cleaned", message(e), true);
       return;

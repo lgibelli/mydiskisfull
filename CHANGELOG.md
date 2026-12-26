@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format is based on
 
 ## Unreleased
 
+## [0.1.9] - 2026-12-26
+
+### Fixed
+- A cache you emptied, or anything else the app cleaned up, stayed listed with its button and its
+  old size, as if nothing had been done, until the suggestions were worked out again (half a minute
+  or more) and, when the disk was being measured again in the background, until that ended (minutes
+  on a big disk). It had been cleaned: now it goes from the list within a second or two, and its
+  button says it's being cleaned until then. What you keep or stop keeping, and Tidy Now, show as
+  soon.
+- On Windows, a clean-up done while the disk was being measured could stay listed until the next
+  measurement.
+
 ## [0.1.8] - 2026-11-25
 
 ### Added
@@ -826,6 +838,7 @@ The first release.
 - File, folder and process names are printed with control characters and bidi overrides escaped
   (`\u{1b}`), so a crafted file name in a scanned folder can't inject terminal escape sequences.
 
+[0.1.9]: https://github.com/lgibelli/mydiskisfull/releases/tag/v0.1.9
 [0.1.8]: https://github.com/lgibelli/mydiskisfull/releases/tag/v0.1.8
 [0.1.7]: https://github.com/lgibelli/mydiskisfull/releases/tag/v0.1.7
 [0.1.6]: https://github.com/lgibelli/mydiskisfull/releases/tag/v0.1.6

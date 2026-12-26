@@ -138,6 +138,7 @@ final class CleanUp: ObservableObject {
                                     + (failed == 0 ? "" : " \(failed) couldn't be done: open Clean Up to see why."),
                                     stays: failed > 0)
             }
+            await m.showKeptSpace()
             if !done.isEmpty { await m.cleaned(done) }
         }
     }
