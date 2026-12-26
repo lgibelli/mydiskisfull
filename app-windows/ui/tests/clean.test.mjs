@@ -77,11 +77,39 @@ test("what a clean-up took is gone at once, though the disk is still being measu
   assert.equal(listed(), 0, "gone from the breakdown");
   assert.equal(store.cleaning.size, 0);
 
-  // One that listed it before it went, and ends after: the kept one says.
+  // One that listed it before it went, and ends after: never shown, the
+  // kept one says.
+  let relisted = false;
+  let shown = store.space;
+  Object.defineProperty(store, "space", {
+    configurable: true,
+    get: () => shown,
+    set: (r) => {
+      shown = r;
+      if (listed()) relisted = true;
+    },
+  });
   answers.space = () => breakdown(now, true);
   measured(breakdown(now, false));
   await measuring;
   await settled();
-  assert.equal(listed(), 0, "and it stays gone");
+  Object.defineProperty(store, "space", { configurable: true, writable: true, enumerable: true, value: shown });
+  assert.equal(relisted, false, "it never comes back");
+  assert.equal(listed(), 0);
+  assert.equal(store.space.measured, now, "what was measured shows");
   assert.equal(store.spaceBusy, false);
+});
+
+test("of two reads of the breakdown, the one started last counts", async () => {
+  store.space = breakdown(now, false);
+  const reads = [];
+  answers.space = () => new Promise((resolve) => reads.push(resolve));
+  const first = act.showKeptSpace();
+  const second = act.showKeptSpace();
+  await settled();
+  reads[1](breakdown(now, true));
+  await second;
+  reads[0](breakdown(now, false));
+  await first;
+  assert.equal(listed(), 0);
 });

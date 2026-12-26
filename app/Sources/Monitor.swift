@@ -352,6 +352,8 @@ final class Monitor: ObservableObject {
 
     /// Read again once the measure under way is done.
     private var spaceAgain = false
+    /// Reads of the kept breakdown started: only the last one counts.
+    private var keptReads = 0
 
     /// The kept breakdown as it is now, shown at once: `mdif clean` has
     /// patched what it changed into it, and it goes by what you keep now.
@@ -362,33 +364,45 @@ final class Monitor: ObservableObject {
         guard spaceReadable, space != nil else { return }
         // The one under way may end without it: read once more then.
         if spaceMeasuring { spaceAgain = true }
+        keptReads += 1
+        let read = keptReads
         guard let kept = try? await Core.json(SpaceReport.self, ["space", "--cached"], timeout: 60,
                                               qos: .userInitiated),
+              // One started since saw what was cleaned after this one.
+              read == keptReads,
               // Not over one measured meanwhile.
               kept.measured >= space?.measured ?? 0 else { return }
         space = kept
     }
 
+    /// What a measure found, unless something changed while it ran (cleaned,
+    /// kept): it may be from before, and would put back what's gone. The
+    /// read that follows (`spaceAgain`) says.
+    private func showMeasured(_ r: SpaceReport) {
+        if space == nil || !spaceAgain { space = r }
+    }
+
     private func readSpace(refresh: Bool) async {
         do {
             if refresh {
-                space = try await Core.json(SpaceReport.self, ["space", "--refresh"], timeout: 900, qos: .userInitiated)
+                showMeasured(try await Core.json(SpaceReport.self, ["space", "--refresh"], timeout: 900,
+                                                 qos: .userInitiated))
             } else {
                 // However old; measured now only if there's none.
                 let last = try await Core.json(SpaceReport.self, ["space", "--max-age", "\(Int32.max)"],
                                                timeout: 900, qos: .userInitiated)
-                space = last
+                showMeasured(last)
                 // Measured again behind it: nobody is waiting, nor there to
                 // answer a privacy prompt.
                 // Or partly: a clean-up in a folder too big to measure again
                 // in a moment.
                 if last.partial == true {
-                    space = try await Core.json(SpaceReport.self, ["space", "--refresh", "--unattended"],
-                                                timeout: 3600, qos: .background)
+                    showMeasured(try await Core.json(SpaceReport.self, ["space", "--refresh", "--unattended"],
+                                                     timeout: 3600, qos: .background))
                 } else if Int64(Date().timeIntervalSince1970) - last.measured > Int64(Self.spaceMaxAge) {
-                    space = try await Core.json(SpaceReport.self,
-                                                ["space", "--max-age", "\(Self.spaceMaxAge)", "--unattended"],
-                                                timeout: 3600, qos: .background)
+                    showMeasured(try await Core.json(SpaceReport.self,
+                                                     ["space", "--max-age", "\(Self.spaceMaxAge)", "--unattended"],
+                                                     timeout: 3600, qos: .background))
                 }
             }
             spaceError = nil
