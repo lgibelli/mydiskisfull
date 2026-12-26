@@ -475,7 +475,7 @@ fn full_in(avail: u64, r: &Rate, p: &Params) -> Option<FullIn> {
         days,
         earliest: avail / r.high.max(r.per_day),
         latest: (r.low > 0.0)
-            .then(|| avail / r.low)
+            .then_some(avail / r.low)
             .filter(|&d| d <= horizon),
     })
 }
