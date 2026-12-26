@@ -33,6 +33,7 @@ db="$T/history.sqlite3"
 "$MDIF" keep add "$ROOT/app" '~/Nothing/Here*' --json --db "$db" > "$T/keep.json"
 # Refused (it isn't something mdif suggests), so nothing is touched.
 "$MDIF" clean "$T" --json --db "$db" > "$T/clean.json"
+"$MDIF" clean "$T" --dry-run --json --db "$db" > "$T/would-clean.json"
 "$MDIF" tweaks apply trash-auto-empty --dry-run --json --db "$db" > "$T/apply.json"
 "$MDIF" map --json --root "$ROOT/app" --depth 2 --min-mb 0 > "$T/map.json"
 # Lists only; and a run of what's on, of which nothing is in a new history,
@@ -66,6 +67,7 @@ swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
     suggest="$T/suggest.json" \
     keep="$T/keep.json" \
     clean="$T/clean.json" \
+    wouldclean="$T/would-clean.json" \
     apply="$T/apply.json" \
     map="$T/map.json" \
     tidy="$T/tidy.json" \
@@ -91,6 +93,7 @@ swiftc -swift-version 5 -target "$(uname -m)-apple-macos14.0" \
     docker=app/Tests/docker.json \
     map=app/Tests/map.json \
     clean=app/Tests/clean.json \
+    wouldclean=app/Tests/would-clean.json \
     exclusion=app/Tests/exclude.json \
     started=app/Tests/back-up.json \
     signedout=app/Tests/sign-out.json

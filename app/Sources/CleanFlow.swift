@@ -30,6 +30,20 @@ enum CleanFlow {
         }
     }
 
+    /// What would go if its paths were cleaned now, and what's in use and
+    /// wouldn't: deletes nothing. `nil` when it can't be told.
+    static func check(_ paths: [String]) async -> WouldClean? {
+        try? await Core.json(WouldClean.self, ["clean", "--dry-run"] + paths, timeout: 30, qos: .userInitiated)
+    }
+
+    /// Said when what's deleted frees less than its size: nothing under
+    /// 100 MB is worth it (`mdif`'s own).
+    static func held(_ bytes: Int64, by snapshots: Int) -> String? {
+        guard bytes >= 100_000_000, snapshots > 0 else { return nil }
+        let one = snapshots == 1
+        return "\(Format.bytes(bytes)) of it \(one ? "is held by a local Time Machine snapshot" : "is held by \(snapshots) local Time Machine snapshots"): it comes back when \(one ? "that goes" : "they go"), within a day or sooner if macOS needs the room. To have it now, delete \(one ? "it" : "them") on the Time Machine page."
+    }
+
     /// Once `confirmed`; returns whether anything was done.
     static func run(_ a: CleanAction) async -> Bool {
         let r: Cleaned
@@ -44,7 +58,8 @@ enum CleanFlow {
             lines.append("Not done:\n" + r.failed.map { "• \($0.why)" }.joined(separator: "\n"))
         }
         // What wasn't done stays until it's closed, with why.
-        Notices.shared.post(ok: !r.done.isEmpty, r.done.isEmpty ? "Nothing was cleaned" : "Done",
+        Notices.shared.post(ok: r.failed.isEmpty && !r.done.isEmpty,
+                            r.done.isEmpty ? "Nothing was cleaned" : r.failed.isEmpty ? "Done" : "Partly done",
                             lines.joined(separator: "\n"), stays: !r.failed.isEmpty || r.done.isEmpty)
         return !r.done.isEmpty
     }
@@ -91,6 +106,7 @@ enum CleanFlow {
                 : "Moved to the Trash: its space comes back once you empty the Trash.")
         }
         if r.freed > 0 { lines.append("The disk has \(Format.bytes(r.freed)) more free.") }
+        if let held = held(r.held, by: r.snapshots) { lines.append(held) }
         return lines
     }
 }

@@ -461,6 +461,24 @@ struct Cleaned: Decodable {
     /// How much more the disk has free.
     let freed: Int64
     let inTrash: Int64
+    /// What local Time Machine snapshots still hold of what was deleted, and
+    /// how many there are: its space comes back when they go.
+    let held: Int64
+    let snapshots: Int
+}
+
+/// `mdif clean --dry-run --json`: what would go now, and what wouldn't.
+struct WouldClean: Decodable {
+    struct Item: Decodable {
+        let path: String
+        let how: String
+        /// What local snapshots would still hold of it, when they would.
+        let held: Int64?
+    }
+
+    let would: [Item]
+    let refused: [Cleaned.Refused]
+    let snapshots: Int
 }
 
 // MARK: - mdif keep --json

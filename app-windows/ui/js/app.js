@@ -979,8 +979,8 @@ export const act = {
     for (const p of gone) store.oldPicked.delete(p);
     const lines = T.cleaned(r);
     if (r.failed.length) lines.push(`Not done:\n${r.failed.map((f) => `• ${f.why}`).join("\n")}`);
-    notice(r.done.length > 0, r.done.length ? "Done" : "Nothing was cleaned", lines.join("\n\n"),
-      r.failed.length > 0 || r.done.length === 0);
+    const all = r.done.length > 0 && !r.failed.length;
+    notice(all, all ? "Done" : r.done.length ? "Partly done" : "Nothing was cleaned", lines.join("\n\n"), !all);
     if (r.done.length) {
       act.refresh();
       act.measure();

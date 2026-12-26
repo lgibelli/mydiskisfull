@@ -32,6 +32,9 @@ enum Contract {
                 case "clean":
                     let c = try check(Cleaned.self, path)
                     summary = "\(c.done.count) done, \(c.failed.count) refused"
+                case "wouldclean":
+                    let c = try check(WouldClean.self, path)
+                    summary = "\(c.would.count) would go, \(c.refused.count) refused"
                 case "keep":
                     summary = "\(try check([Kept].self, path).count) kept"
                 case "tweaks":

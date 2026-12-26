@@ -433,10 +433,12 @@ struct ItemRow: View {
             VStack(alignment: .trailing, spacing: 1) {
                 Text(Format.bytes(i.bytes)).monospacedDigit()
                 // Nothing to free (macOS's own, a cloud copy's clones) says nothing.
-                if i.frees > 0, i.frees + 500_000_000 < i.bytes {
-                    Text("frees \(Format.bytes(i.frees))")
+                // Offered for deleting, it says so.
+                let offered = ["empty", "delete"].contains(i.action?.kind ?? "")
+                if i.frees > 0 || offered, i.frees + 500_000_000 < i.bytes {
+                    Text(i.frees > 0 ? "frees \(Format.bytes(i.frees))" : "frees nothing now")
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        .help("Part of it is shared with other files (clones or hard links): deleting it frees only this much.")
+                        .help("The rest is held by a local Time Machine snapshot, and comes back when that goes, or is shared with other files (clones or hard links).")
                 }
             }
             .fixedSize()
@@ -664,40 +666,83 @@ private struct CachePicker: View {
     let items: [SpaceReport.Item]
     @ObservedObject var monitor: Monitor
     @Environment(\.dismiss) private var dismiss
+    /// Ticked, also one that can't go now: it's in as soon as its app quits.
     @State private var chosen: Set<String> = []
+    /// What would go now, asked of `mdif` when the sheet opens and each time
+    /// an app quits: what's in use isn't counted as if it could go.
+    @State private var now: WouldClean?
+    @State private var checking = true
+    @State private var appsQuit = 0
+
+    /// Why it can't be emptied now.
+    private func refused(_ i: SpaceReport.Item) -> String? {
+        let paths = i.action?.paths ?? []
+        return now?.refused.first { paths.contains($0.path) }?.why
+    }
 
     var body: some View {
-        let picked = items.filter { chosen.contains($0.path) }
+        let free = items.filter { refused($0) == nil }
+        let picked = free.filter { chosen.contains($0.path) }
         let size = picked.reduce(0) { $0 + $1.bytes }
+        let paths = Set(picked.flatMap { $0.action?.paths ?? [] })
+        let held = (now?.would ?? []).filter { paths.contains($0.path) }.reduce(0) { $0 + ($1.held ?? 0) }
         VStack(alignment: .leading, spacing: 14) {
             Text("Empty which caches?").font(.headline)
-            Text("What's in them is deleted, not moved to the Trash. Apps make what they need again, so some are slower for a while and download some of it again. One whose app is open is left until you quit the app.")
+            Text("What's in them is deleted, not moved to the Trash. Apps make what they need again, so some are slower for a while and download some of it again. One in use can't be emptied until you quit what uses it.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             List {
                 ForEach(items) { item in
-                    Toggle(isOn: Binding(
-                        get: { chosen.contains(item.path) },
-                        set: { if $0 { chosen.insert(item.path) } else { chosen.remove(item.path) } }
-                    )) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(item.name)
-                                Text(Format.path(item.path)).font(.caption).foregroundStyle(.secondary)
-                                    .lineLimit(1).truncationMode(.middle)
+                    let why = refused(item)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Toggle(isOn: Binding(
+                            get: { why == nil && chosen.contains(item.path) },
+                            set: { if $0 { chosen.insert(item.path) } else { chosen.remove(item.path) } }
+                        )) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.name)
+                                    Text(Format.path(item.path)).font(.caption).foregroundStyle(.secondary)
+                                        .lineLimit(1).truncationMode(.middle)
+                                    if let why {
+                                        Label(why, systemImage: "exclamationmark.triangle.fill")
+                                            .font(.caption).foregroundStyle(.orange)
+                                            .lineLimit(2)
+                                            .help(why)
+                                    }
+                                }
+                                Spacer(minLength: 12)
+                                Text(Format.bytes(item.bytes)).monospacedDigit()
+                                    .foregroundStyle(why == nil ? .primary : .secondary)
                             }
-                            Spacer(minLength: 12)
-                            Text(Format.bytes(item.bytes)).monospacedDigit()
+                        }
+                        .toggleStyle(.checkbox)
+                        .disabled(why != nil)
+                        // Outside the toggle, which is disabled with all in it.
+                        if why != nil, let app = item.action?.quit.flatMap(CleanUp.running) {
+                            Button("Quit \(app.localizedName ?? "the App")") { app.terminate() }
+                                .controlSize(.small)
+                                .padding(.leading, 20)
                         }
                     }
-                    .toggleStyle(.checkbox)
                 }
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
-            .frame(height: min(320, CGFloat(items.count) * 44 + 8))
+            .frame(height: min(360, CGFloat(items.count) * 44 + CGFloat(items.count - free.count) * 42 + 8))
+            if let said = CleanFlow.held(held, by: now?.snapshots ?? 0) {
+                Label(said, systemImage: "clock.arrow.circlepath")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
-                Button(chosen.count == items.count ? "Select None" : "Select All") {
-                    chosen = chosen.count == items.count ? [] : Set(items.map(\.path))
+                let all = !free.isEmpty && picked.count == free.count
+                Button(all ? "Select None" : "Select All") {
+                    chosen = all ? [] : Set(items.map(\.path))
+                }
+                .disabled(free.isEmpty)
+                if checking {
+                    ProgressView().controlSize(.small)
+                    Text("Checking what's in use…").foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
@@ -709,12 +754,27 @@ private struct CachePicker: View {
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(picked.isEmpty)
+                .disabled(picked.isEmpty || checking)
             }
         }
         .padding(20)
         .frame(width: 520)
         .onAppear { chosen = Set(items.map(\.path)) }
+        .task(id: appsQuit) {
+            checking = true
+            // macOS lists an app for a moment after it quit.
+            if appsQuit > 0 { try? await Task.sleep(for: .seconds(1)) }
+            let would = await CleanFlow.check(items.flatMap { $0.action?.paths ?? [] })
+            // Another app quit meanwhile: that one's check says.
+            if Task.isCancelled { return }
+            // Not told: what's known to be in use stays so, and the clean-up
+            // itself refuses the rest.
+            if let would { now = would }
+            checking = false
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
+            appsQuit += 1
+        }
     }
 }
 #endif
