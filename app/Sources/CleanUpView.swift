@@ -92,6 +92,7 @@ final class CleanUp: ObservableObject {
         states = [:]
         Task {
             var done: [CleanAction] = []
+            var tried: [String] = []
             var failed = 0
             for row in picked {
                 if stopping { break }
@@ -108,8 +109,8 @@ final class CleanUp: ObservableObject {
                     continue
                 }
                 m.setCleaning(row.action.paths, true)
+                tried += row.action.paths
                 let result = await CleanFlow.perform(row.action)
-                m.setCleaning(row.action.paths, false)
                 switch result {
                 case .failure(let e):
                     states[row.id] = .failed(e.localizedDescription)
@@ -128,6 +129,10 @@ final class CleanUp: ObservableObject {
                     states[row.id] = .done(said.joined(separator: " "), r.freed)
                 }
             }
+            // Busy until the breakdown shows what went: not offered again
+            // meanwhile, here or elsewhere.
+            await m.showKeptSpace()
+            m.setCleaning(tried, false)
             running = false
             stopping = false
             // Closed meanwhile: said in the window instead.

@@ -290,6 +290,18 @@ const message = (e) => String(e?.message ?? e);
 
 /** Reads of `mdif tweaks` started: only the last one's answer is kept. */
 let tweaksRead = 0;
+/** A clean-up was done while the disk was being measured: read once more after. */
+let spaceAgain = false;
+/** Reads of the kept breakdown started: only the last one counts. */
+let keptReads = 0;
+/**
+ * What a measurement found, unless something was cleaned while it ran: it
+ * may be from before, and would put back what's gone. The read that follows
+ * (`spaceAgain`) says.
+ */
+const showMeasured = (r) => {
+  if (!store.space || !spaceAgain) store.space = r;
+};
 
 // -- What the buttons do ---------------------------------------------------------
 
@@ -633,6 +645,7 @@ export const act = {
     notice(n.ok, n.title, n.text, n.stays);
     await act.loadTidies();
     if (r.done.length) {
+      await act.showKeptSpace();
       act.refresh();
       act.measure();
       act.loadSpace(true);
@@ -727,22 +740,26 @@ export const act = {
    * it's measured again behind it.
    */
   async loadSpace(refresh = false) {
-    if (store.spaceBusy) return;
+    if (store.spaceBusy) {
+      // Asked for after a clean-up while one runs: read once more after it.
+      if (refresh) spaceAgain = true;
+      return;
+    }
     store.spaceBusy = true;
     render();
     try {
       if (refresh) {
-        store.space = await oneAtATime(() => mdifJson(["space", "--refresh"], 900));
+        showMeasured(await oneAtATime(() => mdifJson(["space", "--refresh"], 900)));
       } else {
         // However old, and never measured by this: a measurement waits its
         // turn with the disk map's. None kept yet, it's measured now.
         const kept = await mdifJson(["space", "--cached"], 900).catch(() => null);
         if (kept) {
-          store.space = kept;
+          showMeasured(kept);
           render();
         }
         if (!kept || Date.now() / 1000 - kept.measured > SPACE_MAX_AGE) {
-          store.space = await oneAtATime(() => mdifJson(["space", "--max-age", String(SPACE_MAX_AGE)], 3600));
+          showMeasured(await oneAtATime(() => mdifJson(["space", "--max-age", String(SPACE_MAX_AGE)], 3600)));
         }
       }
       store.spaceError = null;
@@ -752,6 +769,33 @@ export const act = {
       store.spaceBusy = false;
       render();
     }
+    if (spaceAgain) {
+      spaceAgain = false;
+      // What was cleaned meanwhile is in the kept one, unless its folder was
+      // too big for `mdif clean` to measure again.
+      await act.showKeptSpace();
+      if (store.space?.partial) act.loadSpace(true);
+    }
+  },
+
+  /**
+   * The kept breakdown as it is now, at once: `mdif clean` has patched what
+   * it changed into it. Read beside a measurement under way, not after it,
+   * which takes minutes: what's gone would stay listed meanwhile, button and
+   * all, as if nothing had been done.
+   */
+  async showKeptSpace() {
+    if (!store.space) return;
+    // The one under way may end without it: read once more then.
+    if (store.spaceBusy) spaceAgain = true;
+    keptReads += 1;
+    const read = keptReads;
+    const kept = await mdifJson(["space", "--cached"], 60).catch(() => null);
+    // One started since saw what was cleaned after this one. And not over
+    // one measured meanwhile.
+    if (!kept || read !== keptReads || kept.measured < (store.space?.measured ?? 0)) return;
+    store.space = kept;
+    render();
   },
 
   /** What to do about what fills the disk: `mdif suggest` sizes the folders it names. */
@@ -861,10 +905,12 @@ export const act = {
     render();
     let done = 0;
     let failed = 0;
+    const tried = [];
     for (const r of picked) {
       if (c.stopping) break;
       c.states.set(r.id, { state: "running" });
       store.cleaning.add(r.action.paths[0]);
+      tried.push(r.action.paths[0]);
       render();
       try {
         const out = await mdifJson(["clean", ...r.action.paths], 1800);
@@ -884,11 +930,13 @@ export const act = {
       } catch (e) {
         c.states.set(r.id, { state: "failed", text: message(e) });
         failed += 1;
-      } finally {
-        store.cleaning.delete(r.action.paths[0]);
-        render();
       }
+      render();
     }
+    // Busy until the breakdown shows what went: not offered again meanwhile,
+    // here or elsewhere.
+    await act.showKeptSpace();
+    for (const p of tried) store.cleaning.delete(p);
     Object.assign(c, { running: false, stopping: false });
     if (!c.shown) {
       notice(failed === 0, done ? "Cleaned up" : "Nothing was cleaned",
@@ -915,6 +963,9 @@ export const act = {
     try {
       // Removing build output can be hundreds of thousands of files.
       r = await mdifJson(["clean", ...a.paths], 1800);
+      // Busy until the breakdown shows it's gone: its button back beside the
+      // old size would say nothing was done.
+      await act.showKeptSpace();
     } catch (e) {
       notice(false, "Nothing was cleaned", message(e), true);
       return;

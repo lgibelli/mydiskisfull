@@ -352,27 +352,57 @@ final class Monitor: ObservableObject {
 
     /// Read again once the measure under way is done.
     private var spaceAgain = false
+    /// Reads of the kept breakdown started: only the last one counts.
+    private var keptReads = 0
+
+    /// The kept breakdown as it is now, shown at once: `mdif clean` has
+    /// patched what it changed into it, and it goes by what you keep now.
+    /// Read beside a measure under way, not after it: the whole disk at
+    /// background priority can take many minutes, and what's gone would
+    /// stay listed, button and all, as if nothing had been done.
+    func showKeptSpace() async {
+        guard spaceReadable, space != nil else { return }
+        // The one under way may end without it: read once more then.
+        if spaceMeasuring { spaceAgain = true }
+        keptReads += 1
+        let read = keptReads
+        guard let kept = try? await Core.json(SpaceReport.self, ["space", "--cached"], timeout: 60,
+                                              qos: .userInitiated),
+              // One started since saw what was cleaned after this one.
+              read == keptReads,
+              // Not over one measured meanwhile.
+              kept.measured >= space?.measured ?? 0 else { return }
+        space = kept
+    }
+
+    /// What a measure found, unless something changed while it ran (cleaned,
+    /// kept): it may be from before, and would put back what's gone. The
+    /// read that follows (`spaceAgain`) says.
+    private func showMeasured(_ r: SpaceReport) {
+        if space == nil || !spaceAgain { space = r }
+    }
 
     private func readSpace(refresh: Bool) async {
         do {
             if refresh {
-                space = try await Core.json(SpaceReport.self, ["space", "--refresh"], timeout: 900, qos: .userInitiated)
+                showMeasured(try await Core.json(SpaceReport.self, ["space", "--refresh"], timeout: 900,
+                                                 qos: .userInitiated))
             } else {
                 // However old; measured now only if there's none.
                 let last = try await Core.json(SpaceReport.self, ["space", "--max-age", "\(Int32.max)"],
                                                timeout: 900, qos: .userInitiated)
-                space = last
+                showMeasured(last)
                 // Measured again behind it: nobody is waiting, nor there to
                 // answer a privacy prompt.
                 // Or partly: a clean-up in a folder too big to measure again
                 // in a moment.
                 if last.partial == true {
-                    space = try await Core.json(SpaceReport.self, ["space", "--refresh", "--unattended"],
-                                                timeout: 3600, qos: .background)
+                    showMeasured(try await Core.json(SpaceReport.self, ["space", "--refresh", "--unattended"],
+                                                     timeout: 3600, qos: .background))
                 } else if Int64(Date().timeIntervalSince1970) - last.measured > Int64(Self.spaceMaxAge) {
-                    space = try await Core.json(SpaceReport.self,
-                                                ["space", "--max-age", "\(Self.spaceMaxAge)", "--unattended"],
-                                                timeout: 3600, qos: .background)
+                    showMeasured(try await Core.json(SpaceReport.self,
+                                                     ["space", "--max-age", "\(Self.spaceMaxAge)", "--unattended"],
+                                                     timeout: 3600, qos: .background))
                 }
             }
             spaceError = nil
@@ -531,6 +561,7 @@ final class Monitor: ObservableObject {
             await loadTidies()
             if id == "backups" { await loadTimeMachine() }
             if !r.done.isEmpty {
+                await showKeptSpace()
                 measuredAt = nil
                 await refresh()
                 await loadSpace()
@@ -633,6 +664,8 @@ final class Monitor: ObservableObject {
         Task {
             do {
                 kept = try await Core.json([Kept].self, ["keep", "add"] + paths)
+                // No button on what's kept now (`mdif clean` would refuse it).
+                await showKeptSpace()
             } catch {
                 keptNow.removeAll { paths.contains($0) }
                 log.error("keep: \(error.localizedDescription, privacy: .public)")
@@ -642,8 +675,6 @@ final class Monitor: ObservableObject {
             }
             measuredAt = nil
             await measure()
-            // The breakdown as `mdif space` shows it with the list: no
-            // button on what's kept now (`mdif clean` would refuse it).
             if space != nil { await loadSpace() }
         }
     }
@@ -651,7 +682,10 @@ final class Monitor: ObservableObject {
     func unkeep(_ k: Kept) {
         keptNow.removeAll { $0 == k.path }
         Task {
-            if let list = try? await Core.json([Kept].self, ["keep", "remove", k.entry]) { kept = list }
+            if let list = try? await Core.json([Kept].self, ["keep", "remove", k.entry]) {
+                kept = list
+                await showKeptSpace()
+            }
             measuredAt = nil
             await measure()
             if space != nil { await loadSpace() }
@@ -850,6 +884,10 @@ final class Monitor: ObservableObject {
         cleaning.formUnion(a.paths)
         Task {
             let done = await CleanFlow.run(a)
+            // Busy until the breakdown shows it's gone: its button back
+            // beside the old size would say nothing was done. Not done, it
+            // may have stopped part-way: what's left shows.
+            await showKeptSpace()
             cleaning.subtract(a.paths)
             await after?()
             if done { await cleaned([a]) }
@@ -861,16 +899,16 @@ final class Monitor: ObservableObject {
         if on { cleaning.formUnion(paths) } else { cleaning.subtract(paths) }
     }
 
-    /// After clean-ups: their suggestions go, and what they changed is read
-    /// again.
+    /// After clean-ups, once `showKeptSpace` has shown what they left: their
+    /// suggestions go, and what they changed is read again.
     func cleaned(_ actions: [CleanAction]) async {
         let gone = actions.map(\.paths)
         suggestions = suggestions?.filter { s in !gone.contains(s.action?.paths ?? []) }
         measuredAt = nil
         await refresh()
         await measure()
-        // `mdif clean` measured again what it changed: the breakdown
-        // follows at once, without a whole-disk scan.
+        // The whole disk again only if it's due, or what they changed was in
+        // a folder too big for `mdif clean` to measure again itself.
         await loadSpace()
         // Snapshots deleted: the Time Machine page lists what's left (a
         // quick look keeps its folders).
