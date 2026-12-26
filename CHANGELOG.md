@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format is based on
 
 ## Unreleased
 
+## [0.1.10] - 2026-12-26
+
+### Fixed
+- Empty Caches… ticked and counted caches of apps that were open, then left them: "Empty 3
+  (4.2 GB)" could empty nothing. It now checks first: one in use says what to quit, with a button
+  that quits it, and isn't counted.
+- Emptying or deleting something that a local Time Machine snapshot still holds frees nothing until
+  the snapshot goes, and nothing said so. The Empty Caches sheet says it before, and any clean-up
+  after, with how much and where to delete the snapshots.
+- A clean-up that did only part of what was asked was titled "Done", with a green tick. It's
+  "Partly done" now, with what wasn't and why.
+
+### Changed
+- `mdif clean --dry-run` refuses what's in use, as the clean-up itself would, and `--json` gives
+  what snapshots hold (`held`, `snapshots`), as `mdif clean --json` does.
+
 ## [0.1.9] - 2026-12-26
 
 ### Fixed
@@ -838,6 +854,7 @@ The first release.
 - File, folder and process names are printed with control characters and bidi overrides escaped
   (`\u{1b}`), so a crafted file name in a scanned folder can't inject terminal escape sequences.
 
+[0.1.10]: https://github.com/lgibelli/mydiskisfull/releases/tag/v0.1.10
 [0.1.9]: https://github.com/lgibelli/mydiskisfull/releases/tag/v0.1.9
 [0.1.8]: https://github.com/lgibelli/mydiskisfull/releases/tag/v0.1.8
 [0.1.7]: https://github.com/lgibelli/mydiskisfull/releases/tag/v0.1.7

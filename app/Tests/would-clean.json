@@ -1,0 +1,20 @@
+{
+  "would": [
+    {
+      "path": "/Users/me/Library/Caches/Homebrew",
+      "how": "empty",
+      "held": 2577477632
+    },
+    {
+      "path": "/Users/me/Library/Caches/pip",
+      "how": "empty"
+    }
+  ],
+  "refused": [
+    {
+      "path": "/Users/me/Library/Caches/Google",
+      "why": "Quit Google Chrome first: it's using ~/Library/Caches/Google."
+    }
+  ],
+  "snapshots": 2
+}

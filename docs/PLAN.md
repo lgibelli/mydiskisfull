@@ -132,7 +132,9 @@ steps to take in the app, or the advice to leave it alone because it refills by 
 
 **Clean-ups the app does** (`mdif clean`, a button on the suggestion; full edition only): a
 suggestion may carry an action, and `mdif clean` checks each path again before acting, refusing
-what you keep and anything it doesn't suggest now. Finished worktrees are removed with `git
+what you keep and anything it doesn't suggest now. `--dry-run` refuses what's in use too, so
+Empty Caches… says it before; what local snapshots still hold of what went is said with the
+result, as it frees nothing until they go. Finished worktrees are removed with `git
 worktree remove` (asked first; not to the Trash, which would leave git a worktree without a
 folder). Chrome's model goes to the Trash once its policy is in and Chrome isn't running (the
 space comes back when the Trash is emptied). Build output (a `target` next to `Cargo.toml`,

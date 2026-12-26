@@ -87,15 +87,31 @@ pub fn clean(
         }
     }
 
+    // The snapshots that keep what's deleted now, when something is.
+    let keeping = if mac && steps.iter().any(|s| deletes(s).is_some()) {
+        mdif_core::apfs::local_snapshots(volume).map_or(0, |l| l.len())
+    } else {
+        0
+    };
+    let held = |s: &Step| {
+        deletes(s)
+            .filter(|_| keeping > 0)
+            .and_then(scan::held_by_snapshots)
+            .unwrap_or(0)
+    };
+
     if dry_run {
+        // What's in use would be refused when done: said now.
+        steps.retain(|s| match clean::in_use(s, &home) {
+            Some(why) => {
+                failed.push((s.path().to_path_buf(), why));
+                false
+            }
+            None => true,
+        });
         if json_out {
-            let out = json!({
-                "would": steps.iter().map(|s| json!({
-                    "path": s.path(),
-                    "how": how(s),
-                })).collect::<Vec<_>>(),
-                "refused": failed.iter().map(|(p, why)| json!({"path": p, "why": why})).collect::<Vec<_>>(),
-            });
+            let would: Vec<(&Step, u64)> = steps.iter().map(|s| (s, held(s))).collect();
+            let out = would_value(&would, &failed, keeping);
             println!("{}", serde_json::to_string_pretty(&out)?);
         } else {
             for s in &steps {
@@ -154,7 +170,9 @@ pub fn clean(
     // Started and not finished (a deletion that stopped part-way): what it
     // removed before is gone all the same.
     let mut broke_off: Vec<PathBuf> = Vec::new();
+    let mut still_held = 0;
     for s in &steps {
+        let keeps = held(s);
         // What goes to the Trash still takes its space there.
         let size = matches!(s, Step::Trash { .. })
             .then(|| scan::freed_by(s.path()))
@@ -164,6 +182,7 @@ pub fn clean(
                 if let Step::Restart { helper, .. } = s {
                     restarted(db, helper);
                 }
+                still_held += keeps;
                 done.push((d, size))
             }
             Err(why) => {
@@ -217,7 +236,7 @@ pub fn clean(
     let in_trash: u64 = done.iter().filter_map(|(_, s)| *s).sum();
 
     if json_out {
-        let out = cleaned_value(&done, &failed, freed, in_trash);
+        let out = cleaned_value(&done, &failed, freed, in_trash, (still_held, keeping));
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         for (d, size) in &done {
@@ -256,12 +275,36 @@ pub fn clean(
         if !done.is_empty() || freed > 0 {
             println!("The disk has {} more free.", bytes(freed));
         }
+        if still_held >= HELD_WORTH_SAYING {
+            println!(
+                "{} of it is still held by {}: it comes back when they go, within a day, or \
+                 sooner when macOS needs the room.",
+                bytes(still_held),
+                match keeping {
+                    1 => "a local Time Machine snapshot".to_string(),
+                    n => format!("{n} local Time Machine snapshots"),
+                }
+            );
+        }
     }
     // With --json the reasons are in what was printed.
     if !json_out && !failed.is_empty() && done.is_empty() {
         bail!("nothing was cleaned");
     }
     Ok(())
+}
+
+/// Less than this still held by snapshots isn't worth a line (the app's too).
+const HELD_WORTH_SAYING: u64 = 100_000_000;
+
+/// The folder `s` deletes or empties for good, whose space is expected back
+/// at once.
+fn deletes(s: &Step) -> Option<&Path> {
+    matches!(
+        s,
+        Step::Delete(_) | Step::Empty { .. } | Step::EmptyTrash(_) | Step::RemoveWorktree(_)
+    )
+    .then(|| s.path())
 }
 
 fn how(s: &Step) -> &'static str {
@@ -308,12 +351,35 @@ fn churning(db: &Path) -> Vec<String> {
         .collect()
 }
 
-/// What `mdif clean --json` prints (the app's `Cleaned`).
+/// What `mdif clean --dry-run --json` prints (the app's `WouldClean`): what
+/// would go, with what `keeping` local snapshots would still hold of it, and
+/// what wouldn't, with why.
+fn would_value(
+    would: &[(&Step, u64)],
+    refused: &[(PathBuf, String)],
+    keeping: usize,
+) -> serde_json::Value {
+    json!({
+        "would": would.iter().map(|(s, held)| {
+            let mut w = json!({"path": s.path(), "how": how(s)});
+            if *held > 0 {
+                w["held"] = json!(held);
+            }
+            w
+        }).collect::<Vec<_>>(),
+        "refused": refused.iter().map(|(p, why)| json!({"path": p, "why": why})).collect::<Vec<_>>(),
+        "snapshots": keeping,
+    })
+}
+
+/// What `mdif clean --json` prints (the app's `Cleaned`). `held`: what local
+/// snapshots still hold of what was deleted, and how many there are.
 fn cleaned_value(
     done: &[(Done, Option<u64>)],
     failed: &[(PathBuf, String)],
     freed: u64,
     in_trash: u64,
+    held: (u64, usize),
 ) -> serde_json::Value {
     json!({
         "done": done.iter().map(|(d, size)| json!({
@@ -326,6 +392,8 @@ fn cleaned_value(
         "failed": failed.iter().map(|(p, why)| json!({"path": p, "why": why})).collect::<Vec<_>>(),
         "freed": freed,
         "in_trash": in_trash,
+        "held": held.0,
+        "snapshots": held.1,
     })
 }
 
@@ -357,6 +425,7 @@ mod tests {
             &[(PathBuf::from("/y"), String::new())],
             1,
             1,
+            (1, 1),
         );
         assert_eq!(keys(&fixture), keys(&real));
         for d in fixture["done"].as_array().unwrap() {
@@ -366,5 +435,27 @@ mod tests {
             assert_eq!(keys(f), keys(&real["failed"][0]));
         }
         assert!(!fixture["done"].as_array().unwrap().is_empty());
+    }
+
+    /// The same for what's asked before (app/Tests/would-clean.json).
+    #[test]
+    fn the_apps_would_clean_fixture_has_the_shape_a_dry_run_prints() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../app/Tests/would-clean.json")).unwrap();
+        let step = |p: &str| Step::Empty {
+            path: PathBuf::from(p),
+            owner: "x".into(),
+        };
+        let (a, b) = (step("/a"), step("/b"));
+        let real = would_value(
+            &[(&a, 1), (&b, 0)],
+            &[(PathBuf::from("/y"), String::new())],
+            1,
+        );
+        assert_eq!(keys(&fixture), keys(&real));
+        for i in 0..2 {
+            assert_eq!(keys(&fixture["would"][i]), keys(&real["would"][i]));
+        }
+        assert_eq!(keys(&fixture["refused"][0]), keys(&real["refused"][0]));
     }
 }

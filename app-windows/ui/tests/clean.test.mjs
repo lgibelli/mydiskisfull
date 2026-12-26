@@ -49,9 +49,11 @@ const element = () => ({
   dataset: {}, children: [], classList: { add() {}, remove() {}, toggle() {} }, remove() {}, style: { setProperty() {} }, setAttribute() {}, addEventListener() {}, append() {}, replaceChildren() {},
 });
 globalThis.Node = class {};
+// Every text put on the page, in order.
+let said = [];
 globalThis.document = {
   getElementById: element, createElement: element, createElementNS: element,
-  createTextNode: element, createDocumentFragment: element, querySelectorAll: () => [],
+  createTextNode: (text) => { said.push(text); return element(); }, createDocumentFragment: element, querySelectorAll: () => [],
   addEventListener() {},
 };
 Object.defineProperty(globalThis, "localStorage", { value: { getItem: () => null, setItem() {} } });
@@ -112,4 +114,27 @@ test("of two reads of the breakdown, the one started last counts", async () => {
   reads[0](breakdown(now, false));
   await first;
   assert.equal(listed(), 0);
+});
+
+test("a clean-up that did only part of it says so, and why, until it's closed", async () => {
+  const why = "Quit app first: it runs from C:\\Users\\me\\source\\repos\\app\\target.";
+  const done = { path: PATH, how: "deleted", to: null, size: null, note: null };
+  const clean = (done, failed) => () => ({ done, failed, freed: 0, in_trash: 0, held: 0, snapshots: 0 });
+  answers.space = () => breakdown(now, true);
+  answers.clean = clean([done], [{ path: "x", why }]);
+  said = [];
+  await act.clean(action);
+  assert.ok(said.includes("Partly done"), said.join(" | "));
+  assert.ok(!said.includes("Done"));
+  assert.ok(said.join("").includes(why));
+
+  answers.clean = clean([], [{ path: "x", why }]);
+  said = [];
+  await act.clean(action);
+  assert.ok(said.includes("Nothing was cleaned"), said.join(" | "));
+
+  answers.clean = clean([done], []);
+  said = [];
+  await act.clean(action);
+  assert.ok(said.includes("Done"), said.join(" | "));
 });

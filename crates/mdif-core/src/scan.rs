@@ -399,6 +399,25 @@ pub fn freed_by(path: &Path) -> Option<u64> {
     )
 }
 
+/// What deleting the folder `path` doesn't free because a local snapshot
+/// still holds it, until the snapshot goes: its shared bytes, less those
+/// that may be shared with a clone and those with a link elsewhere (a file
+/// both cloned and in a snapshot isn't counted, so it's at least this). 0
+/// for a file or nothing, `None` when it can't be read.
+pub fn held_by_snapshots(path: &Path) -> Option<u64> {
+    measured(
+        path,
+        |t| {
+            t.allocated
+                .saturating_sub(t.private)
+                .saturating_sub(t.cloned)
+                .saturating_sub(t.linked_elsewhere)
+                .saturating_sub(t.links_unknown)
+        },
+        |_| false,
+    )
+}
+
 /// A folder's `total`, or a file's allocated bytes when it `counts`.
 fn measured(
     path: &Path,
@@ -789,6 +808,17 @@ mod tests {
         assert_eq!(freed_by(&modules.join("pkg.js")), Some(0));
         assert_eq!(freed_by(&modules.join("own.js")), Some(MIB));
         assert_eq!(freed_by(&t.path().join("gone")), Some(0));
+        // Held by the store's link, not by a snapshot; nor is a clone.
+        // (Whatever snapshot is taken meanwhile holds files of its own time,
+        // these are newer.)
+        let clone = modules.join("clone.js");
+        let cp = std::process::Command::new("/bin/cp")
+            .arg("-c")
+            .args([&store, &clone])
+            .status();
+        assert!(cp.unwrap().success());
+        assert_eq!(held_by_snapshots(&modules), Some(0));
+        assert_eq!(held_by_snapshots(&t.path().join("gone")), Some(0));
     }
 
     #[cfg(target_os = "macos")]

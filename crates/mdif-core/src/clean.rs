@@ -403,6 +403,39 @@ fn recycle_bin_root(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Refused while it's in use ([`in_use`]).
+fn still_free(step: &Step, home: &Path) -> Result<(), String> {
+    in_use(step, home).map_or(Ok(()), Err)
+}
+
+/// Why `step` can't be done now, when what it cleans is in use: the app to
+/// quit first, or the program running from it. Asked before it's offered
+/// ticked (`mdif clean --dry-run`), and again right before it's done.
+pub fn in_use(step: &Step, home: &Path) -> Option<String> {
+    match step {
+        Step::Trash {
+            path,
+            quit: Some(quit),
+        } if running(quit) => Some(format!(
+            "Quit {quit} first: it uses {}.",
+            display(path, home)
+        )),
+        // A tool run from `target/release` (a login item, a server left
+        // running) reads nothing more from it: unused, but not unneeded.
+        Step::Delete(path) => running_from(path)
+            .map(|name| format!("Quit {name} first: it runs from {}.", display(path, home))),
+        Step::Empty { path, owner } => {
+            let shown = display(path, home);
+            match open_app(owner) {
+                Some(app) => Some(format!("Quit {app} first: it's using {shown}.")),
+                None => running_from(path)
+                    .map(|name| format!("Quit {name} first: it runs from {shown}.")),
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Does it.
 pub fn run(step: &Step, home: &Path) -> Result<Done, String> {
     match step {
@@ -414,13 +447,7 @@ pub fn run(step: &Step, home: &Path) -> Result<Done, String> {
         }),
         Step::Trash { path, quit } => {
             match quit {
-                Some(quit) if running(quit) => {
-                    return Err(format!(
-                        "Quit {quit} first: it uses {}.",
-                        display(path, home)
-                    ));
-                }
-                Some(_) => {}
+                Some(_) => still_free(step, home)?,
                 None => still_trashable(path, home)?,
             }
             crate::os::fs::trash(path)
@@ -477,14 +504,7 @@ pub fn run(step: &Step, home: &Path) -> Result<Done, String> {
         Step::Delete(path) => {
             // As checked: a symlink put in its place since isn't followed.
             deletable(path, home)?;
-            // A tool run from `target/release` (a login item, a server left
-            // running) reads nothing more from it: unused, but not unneeded.
-            if let Some(name) = running_from(path) {
-                return Err(format!(
-                    "Quit {name} first: it runs from {}.",
-                    display(path, home)
-                ));
-            }
+            still_free(step, home)?;
             if path.file_name() == Some(INCREMENTAL.as_ref()) && !incremental_caches(path) {
                 return Err(format!(
                     "{} isn't a Rust build's incremental caches now.",
@@ -553,12 +573,7 @@ pub fn run(step: &Step, home: &Path) -> Result<Done, String> {
             if emptied_for(path, home).as_ref() != Some(owner) {
                 return Err(format!("{shown} isn't an app's cache folder now."));
             }
-            if let Some(app) = open_app(owner) {
-                return Err(format!("Quit {app} first: it's using {shown}."));
-            }
-            if let Some(name) = running_from(path) {
-                return Err(format!("Quit {name} first: it runs from {shown}."));
-            }
+            still_free(step, home)?;
             empty(path, not_cache(owner))
                 .map(|()| Done {
                     path: path.clone(),
@@ -2882,8 +2897,11 @@ mod tests {
         let why = run(&step, h).unwrap_err();
         assert!(why.contains("runs from"), "{why}");
         assert!(tool.is_file());
+        // Said before too, so it isn't offered as if it could go.
+        assert_eq!(in_use(&step, h), Some(why));
         running.kill().unwrap();
         running.wait().unwrap();
+        assert_eq!(in_use(&step, h), None);
         assert_eq!(run(&step, h).unwrap().how, "deleted");
         assert!(!target.exists());
     }
