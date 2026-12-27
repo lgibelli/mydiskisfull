@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## Unreleased
 
+### Fixed
+- A folder of Telegram, Signal, Spotify, Slack, Teams or another app MyDiskIsFull knows, when it
+  grew, was suggested with only "`mdif writers` shows which processes write the most". The
+  suggestion now says what the folder holds and where in the app to make it smaller, as Where the
+  space goes already did.
+- WhatsApp's chats and media on the Mac got the advice for its chat backups, which are in iCloud
+  Drive. They have their own now, and it says to save first what you want to keep.
+- A folder you emptied could stay in the suggestions for up to a week, as having grown by what it
+  no longer holds: the watcher doesn't see what's deleted from a folder it hasn't listed since it
+  started. Growth is never more than the folder holds now, and one emptied goes from the list.
+
 ## [0.1.10] - 2026-12-26
 
 ### Fixed

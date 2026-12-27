@@ -28,7 +28,7 @@ use crate::store::Store;
 use crate::tweaks::{self, After, CATALOGUE, CHROME_MODEL, Status};
 use crate::units::bytes;
 use crate::worktrees::{self, Finished};
-use crate::{apfs, scan};
+use crate::{apfs, handlers, scan};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "lowercase")]
@@ -98,6 +98,36 @@ pub struct Measured {
     /// A folder the watcher follows, whose growth the history knows.
     #[serde(skip)]
     followed: bool,
+    /// The growth the suggestion is about, when it's about that.
+    #[serde(skip)]
+    grown: Option<Grown>,
+}
+
+/// How much a folder grew, and over how many seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Grown {
+    bytes: u64,
+    span: i64,
+}
+
+impl Grown {
+    fn per_day(&self) -> f64 {
+        self.bytes as f64 * DAY as f64 / self.span.max(1) as f64
+    }
+
+    /// The cause, for the folder shown as `name`.
+    fn cause(&self, name: &str) -> String {
+        format!(
+            "{name} grew {} in the last {} ({} a day).",
+            bytes(self.bytes),
+            ago(self.span),
+            bytes(self.per_day() as u64)
+        )
+    }
+
+    fn rank(&self) -> (u8, u64) {
+        (1, u64::MAX - (self.per_day() * 30.0) as u64)
+    }
 }
 
 impl Measured {
@@ -143,6 +173,30 @@ fn only_chrome(dir: &Path) -> bool {
     })
 }
 
+/// What an app's handler says of `rel` (from the home folder), as Where the
+/// space goes says it: the folder is one a handler knows, or holds one. Apps
+/// share the group containers (Office's holds Outlook's mail, and more), so
+/// there only the folder itself counts.
+fn from_handler(rel: &Path, home: &Path) -> Option<String> {
+    if let Some(h) = handlers::find(rel) {
+        return Some(format!("{} {}", h.what, h.how));
+    }
+    if rel.starts_with("Library/Group Containers") {
+        return None;
+    }
+    let there = |p: &Path| {
+        let p = home.join(p);
+        crate::privacy::may_open(&p) && p.is_dir()
+    };
+    let mut held = handlers::inside(rel).filter(|(_, p)| there(p));
+    let (h, _) = held.next()?;
+    // Several apps' folders in it: whose grew isn't known.
+    if held.next().is_some() {
+        return None;
+    }
+    Some(format!("It holds {}. {} {}", h.title, h.what, h.how))
+}
+
 /// The fix for growth in `owner`, a folder from [`owners::Rules`].
 pub fn for_folder(owner: &Path, home: &Path) -> Fix {
     let name = owner
@@ -179,7 +233,9 @@ pub fn for_folder(owner: &Path, home: &Path) -> Fix {
         if r.starts_with("Library/Developer/Xcode") {
             return Fix::Steps(XCODE.into());
         }
-        if r.starts_with("Library/") && lower.contains("whatsapp") {
+        // The backups an iPhone's WhatsApp makes; the Mac app's own chats
+        // are in its container, which a handler knows.
+        if r.starts_with("Library/Mobile Documents/") && lower.contains("whatsapp") {
             return Fix::Steps(WHATSAPP.into());
         }
         if r.starts_with("Library/Containers/com.docker.docker")
@@ -199,6 +255,9 @@ pub fn for_folder(owner: &Path, home: &Path) -> Fix {
                  the folders you don't need offline and choose Free Up Space (they stay in the \
                  cloud, and download again when opened)."
             ));
+        }
+        if let Some(steps) = from_handler(rel, home) {
+            return Fix::Steps(steps);
         }
         if r.starts_with("Library/Logs/") {
             return Fix::Steps(format!(
@@ -516,6 +575,9 @@ struct FolderSize {
     private: u64,
     /// When its bytes were last modified, on average.
     mtime: Option<i64>,
+    /// Some of it couldn't be read: it holds more than this.
+    #[serde(default)]
+    partial: bool,
 }
 
 /// The history's record of [`FolderSize`]s, for the folders suggested last.
@@ -528,8 +590,13 @@ const FOLDER_FRESH: i64 = 30 * 60;
 /// one the fix deletes or moves to the Trash: what doing it frees, how old
 /// the files are, and for a followed one its size each day back. Build
 /// output gets a button that deletes it, unless something kept is in it.
+///
+/// A folder can't have grown by more than it holds. The history can say it
+/// did: what's deleted from a folder the watcher hadn't listed since it
+/// started isn't known to it. Then it grew by what it holds at most, and
+/// one emptied since isn't suggested any more.
 fn measure_folders(
-    out: &mut [Suggestion],
+    out: &mut Vec<Suggestion>,
     home: &Path,
     store: Option<&Store>,
     keep: &Keep,
@@ -574,11 +641,21 @@ fn measure_folders(
                     allocated: t.allocated,
                     private: t.private,
                     mtime: t.mean_mtime(),
+                    partial: t.unreadable_dirs > 0,
                 }
             }
         };
         used.insert(path.clone(), size);
         s.measured.age = size.mtime.map(|m| (now - m).max(0));
+        if let Some(g) = &mut s.measured.grown
+            && !size.partial
+            && size.allocated < g.bytes
+        {
+            g.bytes = size.allocated;
+            s.cause = g.cause(&display(&path, home));
+            s.per_day = Some(g.per_day());
+            s.rank = g.rank();
+        }
         if s.measured.followed
             && let Some(store) = store
         {
@@ -615,6 +692,8 @@ fn measure_folders(
         // Only a cache: measured again next time if it can't be saved.
         let _ = store.set_meta(FOLDER_SIZES, &v);
     }
+    out.retain(|s| s.measured.grown.is_none_or(|g| g.bytes >= GB));
+    out.sort_by(|a, b| a.rank.cmp(&b.rank).then(b.space.cmp(&a.space)));
 }
 
 /// `owner`'s size a whole day back, two and three, as far as the history
@@ -702,24 +781,24 @@ fn from_history(store: &Store, home: &Path, now: i64, out: &mut Vec<Suggestion>)
                 continue;
             }
             let fix = settled(for_folder(Path::new(&owner), home), home);
-            let per_day = grown as f64 * DAY as f64 / span as f64;
+            let grown = Grown {
+                bytes: grown as u64,
+                span,
+            };
             out.push(Suggestion {
-                cause: format!(
-                    "{} grew {} in the last {} ({} a day).",
-                    show(&owner),
-                    bytes(grown as u64),
-                    ago(span),
-                    bytes(per_day as u64)
-                ),
+                cause: grown.cause(&show(&owner)),
                 key: key_for(&fix, &owner),
                 fix,
                 space: None,
-                per_day: Some(per_day),
+                per_day: Some(grown.per_day()),
                 path: Some(owner.clone()),
                 action: None,
                 title: None,
-                measured: Measured::followed(true),
-                rank: (1, u64::MAX - (per_day * 30.0) as u64),
+                measured: Measured {
+                    grown: Some(grown),
+                    ..Measured::followed(true)
+                },
+                rank: grown.rank(),
             });
         }
     }
@@ -1492,7 +1571,7 @@ mod tests {
             Fix::Leave(_)
         ));
         let Fix::Steps(s) =
-            fix("/Users/me/Library/Group Containers/group.net.whatsapp.WhatsApp.shared")
+            fix("/Users/me/Library/Mobile Documents/57T9237FN3~net~whatsapp~WhatsApp")
         else {
             panic!()
         };
@@ -1523,6 +1602,44 @@ mod tests {
             panic!()
         };
         assert!(s.contains("lockfile"), "{s}");
+    }
+
+    #[test]
+    fn a_folder_a_handler_knows_gets_its_advice() {
+        let steps = |f: Fix| match f {
+            Fix::Steps(s) => s,
+            f => panic!("{f:?}"),
+        };
+        let s = steps(fix(
+            "/Users/me/Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram",
+        ));
+        assert!(
+            s.contains("Storage Usage") && !s.contains("mdif writers"),
+            "{s}"
+        );
+        // WhatsApp's chats aren't its backups, and may not download again.
+        let s = steps(fix(
+            "/Users/me/Library/Group Containers/group.net.whatsapp.WhatsApp.shared",
+        ));
+        assert!(
+            s.contains("Save what you want") && !s.contains("Chat Backup"),
+            "{s}"
+        );
+        // The watcher follows Signal's folder; the handler knows one in it,
+        // which counts once it's there.
+        let home = tempfile::tempdir().unwrap();
+        let signal = home.path().join("Library/Application Support/Signal");
+        std::fs::create_dir_all(&signal).unwrap();
+        assert!(steps(for_folder(&signal, home.path())).contains("mdif writers"));
+        std::fs::create_dir(signal.join("attachments.noindex")).unwrap();
+        let s = steps(for_folder(&signal, home.path()));
+        assert!(s.starts_with("It holds Signal's attachments. "), "{s}");
+        // Office's apps share theirs: the old Outlook's mail needn't be what grew.
+        let office = home
+            .path()
+            .join("Library/Group Containers/UBF8T346G9.Office");
+        std::fs::create_dir_all(office.join("Outlook/Outlook 15 Profiles")).unwrap();
+        assert!(steps(for_folder(&office, home.path())).contains("mdif writers"));
     }
 
     #[test]
@@ -1727,6 +1844,7 @@ mod tests {
                 age: Some(1),
                 sizes: vec![SizePoint { ts: 0, bytes: 1 }],
                 followed: true,
+                grown: None,
             },
             rank: (0, 0),
             key: String::new(),
@@ -1754,6 +1872,61 @@ mod tests {
             .filter_map(|s| s["action"]["kind"].as_str())
             .collect();
         assert_eq!(kinds, ["worktrees", "trash", "delete"]);
+    }
+
+    #[test]
+    fn a_folder_grew_by_no_more_than_it_holds_now() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        let lib = home.join("Library/Application Support");
+        for app in ["Emptied", "Partly", "Unread"] {
+            std::fs::create_dir_all(lib.join(app)).unwrap();
+        }
+        let store = Store::open_in_memory().unwrap();
+        let now = 1_800_000_000;
+        // The watcher knows what came, not that it was deleted since.
+        let point = crate::store::SpacePoint {
+            ts: now - 5 * DAY,
+            total: 1000 * GB,
+            avail: 100 * GB,
+        };
+        store.add_space("v", point).unwrap();
+        let name = |app: &str| lib.join(app).to_string_lossy().into_owned();
+        let grew = ["Emptied", "Partly", "Unread"].map(|a| (name(a), 36 * GB as i64));
+        store.add_growth(now - 2 * DAY, &grew).unwrap();
+        // As measured a minute ago.
+        let size = |allocated, partial| FolderSize {
+            measured: now - 60,
+            allocated,
+            private: 0,
+            mtime: None,
+            partial,
+        };
+        let sizes: std::collections::HashMap<PathBuf, FolderSize> = [
+            (lib.join("Emptied"), size(60_000_000, false)),
+            (lib.join("Partly"), size(10 * GB, false)),
+            // Not all of it could be read: the history is the better guess.
+            (lib.join("Unread"), size(0, true)),
+        ]
+        .into();
+        store
+            .set_meta(FOLDER_SIZES, &serde_json::to_string(&sizes).unwrap())
+            .unwrap();
+        let mut out = Vec::new();
+        from_history(&store, &home, now, &mut out).unwrap();
+        assert_eq!(out.len(), 3);
+        measure_folders(&mut out, &home, Some(&store), &Keep::default(), now);
+        let causes: Vec<&str> = out.iter().map(|s| s.cause.as_str()).collect();
+        assert_eq!(
+            causes,
+            [
+                "~/Library/Application Support/Unread grew 36.0 GB in the last 5 days \
+                 (7.2 GB a day).",
+                "~/Library/Application Support/Partly grew 10.0 GB in the last 5 days \
+                 (2.0 GB a day)."
+            ]
+        );
+        assert_eq!(out[1].per_day, Some(2.0 * GB as f64));
     }
 
     #[test]
