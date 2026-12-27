@@ -1,8 +1,12 @@
-# MyDiskIsFull
+<p align="center"><img src="docs/images/icon.png" width="128" alt="MyDiskIsFull icon"></p>
+
+<h1 align="center">MyDiskIsFull</h1>
 
 A macOS app that watches your disk over time, **predicts when it will be full**, catches the
 **runaway disk fillers** responsible, says *why* in one sentence, and tells you **how to stop it
 from happening again**.
+
+<p align="center"><img src="docs/images/overview.webp" width="900" alt="The Overview page: full in about 8 days, and what needs attention"></p>
 
 Disk analyzers show you the current picture once you go and look. MyDiskIsFull watches all the
 time and speaks up when something is filling the disk fast enough to matter:
