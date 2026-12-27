@@ -207,6 +207,17 @@ pub const HANDLERS: &[Handler] = &[
         trash: false,
         open: app("Open Telegram", "ru.keepcoder.Telegram"),
     },
+    // Its chat backups are elsewhere: in iCloud Drive.
+    Handler {
+        path: "Library/Group Containers/group.net.whatsapp.WhatsApp.shared",
+        title: "WhatsApp's chats and media",
+        what: "Your WhatsApp chats, with their photos, videos and files, kept on this Mac.",
+        how: "In WhatsApp, delete the chats or the media you don't need. Save what you want to \
+              keep first: WhatsApp may not be able to download it again.",
+        empty: &[],
+        trash: false,
+        open: app("Open WhatsApp", "net.whatsapp.WhatsApp"),
+    },
     Handler {
         path: "Library/Application Support/Spotify/PersistentCache",
         title: "Spotify's cache",
@@ -402,6 +413,19 @@ pub fn find(rel: &Path) -> Option<&'static Handler> {
         .find(|h| matches(h.path, rel))
 }
 
+/// The handlers whose folder is somewhere inside `rel` (from the home
+/// folder), each with that folder, also from the home folder. One whose
+/// folder's name varies is left out: finding it would take a listing.
+pub(crate) fn inside(rel: &Path) -> impl Iterator<Item = (&'static Handler, &'static Path)> {
+    let windows: &[Handler] = if cfg!(windows) { WINDOWS } else { &[] };
+    HANDLERS
+        .iter()
+        .chain(windows)
+        .filter(|h| !h.path.contains('*'))
+        .map(|h| (h, Path::new(h.path)))
+        .filter(move |(_, p)| *p != rel && p.starts_with(rel))
+}
+
 pub(crate) fn matches(pattern: &str, rel: &Path) -> bool {
     let mut names = rel.iter();
     for p in pattern.split('/') {
@@ -495,6 +519,18 @@ mod tests {
             cache_owner(&Path::new(teams).join("WV2Profile_tfw/IndexedDB")),
             None
         );
+        // What's around it knows what it holds.
+        let within = |p| {
+            inside(Path::new(p))
+                .map(|(h, _)| h.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            within("Library/Application Support/Signal"),
+            ["Signal's attachments"]
+        );
+        assert!(within("Library/Application Support/Sig").is_empty());
+        assert!(within("Library/Application Support/Signal/attachments.noindex").is_empty());
         // Not what's in it, nor what's around it.
         assert!(find(&signal.join("ab")).is_none());
         assert!(find(Path::new("Library/Application Support/Signal")).is_none());
