@@ -65,7 +65,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: macos-latest
     environment: release # add required reviewers in Settings → Environments
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -215,7 +215,7 @@ jobs:
   # comes from the version (0.1.2 is 102), so each version uploads once.
   app-store:
     if: github.event_name == 'push' || inputs.lite
-    runs-on: macos-26
+    runs-on: macos-latest
     environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
