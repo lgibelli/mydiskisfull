@@ -35,3 +35,5 @@ after the first fetch builds with `cargo build --offline`.
 - Keep PRs focused, and describe what you tested on a real Mac.
 - Add or update tests with behaviour changes.
 - Update `CHANGELOG.md` under "Unreleased".
+- `main` requires the "CI passed" check. Dependabot's patches and minors merge by themselves once it
+  passes; its majors, minors of 0.x versions and GitHub Actions wait for a review.
