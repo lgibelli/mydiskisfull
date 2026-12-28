@@ -267,6 +267,19 @@ fn detects_filler_and_churner_and_nothing_else() {
         .filter(|(_, s)| s.starts_with("mdif-e2e-") || s.starts_with(&key))
         .collect();
     ours.sort();
+    // But on a disk too slow for the churner's schedule (192 MB a window), it
+    // stops being one for a while: its episode rightly closes, and another
+    // opens. A CI runner had it write 67 MB in its first window.
+    let window = (HOUR as f64 / WARP) as usize;
+    let least = churn_truth
+        .windows(window + 1)
+        .map(|w| w[window] - w[0])
+        .min()
+        .unwrap();
+    if least < detect().churn.min_written * 3 / 2 {
+        eprintln!("slow disk: the churner wrote as little as {least} B in a window");
+        ours.dedup();
+    }
     assert_eq!(
         ours,
         [
