@@ -123,9 +123,10 @@ fn detects_filler_and_churner_and_nothing_else() {
     let churn_count = bin.join("mdif-e2e-churn.count");
 
     // Ground truth, sampled alongside the watcher: how big the filler's file
-    // is and how much the churner says it has written.
+    // is, and how much the churner says it has written (and when, in real
+    // seconds: samples aren't evenly spaced after a slow one).
     let mut truth: Vec<(i64, u64)> = Vec::new();
-    let mut churn_truth: Vec<u64> = Vec::new();
+    let mut churn_truth: Vec<(f64, u64)> = Vec::new();
     let fake0 = 1_700_000_100;
     let t0 = Instant::now();
     for i in 0..SAMPLES {
@@ -138,12 +139,13 @@ fn detects_filler_and_churner_and_nothing_else() {
             eprintln!("incident at {i}: {}", inc.sentence(None));
         }
         truth.push((ts, fs::metadata(&filled).map_or(0, |m| m.len())));
-        churn_truth.push(
+        churn_truth.push((
+            t0.elapsed().as_secs_f64(),
             fs::read_to_string(&churn_count)
                 .ok()
                 .and_then(|s| s.trim().parse().ok())
                 .unwrap_or(0),
-        );
+        ));
         // A change makes the cleanup folder known before the cleanup. Both
         // are done by other processes: FSEvents leaves out the watcher's own.
         if i == 2 {
@@ -207,7 +209,7 @@ fn detects_filler_and_churner_and_nothing_else() {
     // schedule, which a slow disk can't always keep.
     let churn = writers.get("mdif-e2e-churn").copied().unwrap_or(0) as f64;
     let fill = writers.get("mdif-e2e-fill").copied().unwrap_or(0) as f64;
-    let churn_expected = (churn_truth[churn_truth.len() - 1] - churn_truth[0]) as f64;
+    let churn_expected = (churn_truth[churn_truth.len() - 1].1 - churn_truth[0].1) as f64;
     let fill_expected = (len_last - len_first) as f64;
     assert!(
         (0.8 * churn_expected..1.5 * churn_expected).contains(&churn),
@@ -267,6 +269,14 @@ fn detects_filler_and_churner_and_nothing_else() {
         .filter(|(_, s)| s.starts_with("mdif-e2e-") || s.starts_with(&key))
         .collect();
     ours.sort();
+    // But on a disk too slow for the churner's schedule (192 MB a window), it
+    // stops being one for a while: its episode rightly closes, and another
+    // opens. A CI runner had it write 67 MB in its first window.
+    let least = least_written(&churn_truth, HOUR as f64 / WARP);
+    if least < detect().churn.min_written as f64 * 1.5 {
+        eprintln!("slow disk: the churner wrote as little as {least:.0} B in a window");
+        ours.dedup_by(|a, b| a == b && a.0 == Kind::Churn.as_str());
+    }
     assert_eq!(
         ours,
         [
@@ -275,6 +285,39 @@ fn detects_filler_and_churner_and_nothing_else() {
         ],
         "{episodes:?}"
     );
+}
+
+/// The least written in any `window` seconds, from `(seconds, bytes so far)`.
+/// Between samples further apart than that, their average.
+fn least_written(seen: &[(f64, u64)], window: f64) -> f64 {
+    let mut least = f64::INFINITY;
+    for (i, (from, before)) in seen.iter().enumerate() {
+        if let Some((to, after)) = seen[i..].iter().find(|(t, _)| t - from >= window) {
+            least = least.min((after - before) as f64 * window / (to - from));
+        }
+    }
+    least
+}
+
+#[test]
+fn a_late_sample_is_not_a_slow_disk() {
+    // 16 MB a second throughout. The sample at 5 s took 8 s, and those after
+    // it caught up without waiting.
+    let steady =
+        |at: &[f64]| -> Vec<(f64, u64)> { at.iter().map(|t| (*t, (t * 16e6) as u64)).collect() };
+    let mut at: Vec<f64> = (0..5).map(f64::from).collect();
+    at.extend((0..8).map(|i| 13.0 + f64::from(i) / 100.0));
+    at.extend((14..40).map(f64::from));
+    let least = least_written(&steady(&at), 12.0);
+    assert!((least - 192e6).abs() < 1e3, "{least}");
+
+    // Half the speed for 12 s is seen.
+    let mut slow = steady(&(0..40).map(f64::from).collect::<Vec<_>>());
+    for (t, b) in &mut slow {
+        *b -= ((*t - 10.0).clamp(0.0, 12.0) * 8e6) as u64;
+    }
+    let least = least_written(&slow, 12.0);
+    assert!((least - 96e6).abs() < 1e3, "{least}");
 }
 
 /// Where the child processes start. A no-op unless spawned by the test.
@@ -320,7 +363,10 @@ fn role() {
             _ => panic!("unknown role {role}"),
         }
         if let Some(c) = &count {
-            fs::write(c, written.to_string()).unwrap();
+            // Replaced whole, so the test never reads half of it.
+            let new = c.with_extension("new");
+            fs::write(&new, written.to_string()).unwrap();
+            fs::rename(&new, c).unwrap();
         }
         // Deadline-based, so the rate holds whatever each tick costs.
         tick += 1;

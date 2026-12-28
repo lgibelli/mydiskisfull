@@ -357,21 +357,33 @@ mod tests {
         assert!(seen.iter().any(|e| e.path.starts_with(&sub)), "{seen:?}");
         drop(s);
 
-        // Replaying from before the write sees it again, then says done.
-        let mut s = Stream::start(&[&root], start, Duration::from_millis(50)).unwrap();
-        let mut replay = Vec::new();
-        while let Some(e) = s.next_timeout(Duration::from_secs(5)) {
-            let done = e.flags & flag::HISTORY_DONE != 0;
-            replay.push(e);
-            if done {
-                break;
+        // Replaying from before the write sees it again, then says done. macOS
+        // saves its log a moment after it delivers an event, so a replay right
+        // away can miss it: tried again for a while.
+        let mut tries = 0;
+        let s = loop {
+            let mut s = Stream::start(&[&root], start, Duration::from_millis(50)).unwrap();
+            let mut replay = Vec::new();
+            while let Some(e) = s.next_timeout(Duration::from_secs(5)) {
+                let done = e.flags & flag::HISTORY_DONE != 0;
+                replay.push(e);
+                if done {
+                    break;
+                }
             }
-        }
-        assert!(
-            replay.iter().any(|e| e.path.starts_with(&sub)),
-            "{replay:?}"
-        );
-        assert!(replay.last().unwrap().flags & flag::HISTORY_DONE != 0);
+            assert!(
+                replay
+                    .last()
+                    .is_some_and(|e| e.flags & flag::HISTORY_DONE != 0),
+                "{replay:?}"
+            );
+            if replay.iter().any(|e| e.path.starts_with(&sub)) {
+                break s;
+            }
+            tries += 1;
+            assert!(tries < 20, "{replay:?}");
+            std::thread::sleep(Duration::from_millis(250));
+        };
         assert!(s.latest_id() >= start);
     }
 
