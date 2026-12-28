@@ -1,9 +1,10 @@
 version: 2
 updates:
-  # Patches and minors in a PR each, so one that needs a look (a minor of a 0.x
-  # version) doesn't hold up the patches. Majors come one by one. What merges by
-  # itself: .github/workflows/dependabot-auto-merge.yml. The cooldown leaves time
-  # for a bad release to be caught; security fixes don't wait for it.
+  # Patches and minors in one PR, so they're tested together. What may break
+  # comes in a PR of its own and doesn't hold them up: majors, and minors of a
+  # 0.x version, which Dependabot leaves out of the group. What merges by itself:
+  # .github/workflows/dependabot-auto-merge.yml. The cooldown leaves time for a
+  # bad release to be caught; security fixes don't wait for it.
   - package-ecosystem: cargo
     directories: [/, /app-windows/src-tauri]
     schedule:
@@ -11,10 +12,8 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      patches:
-        update-types: [patch]
-      minors:
-        update-types: [minor]
+      minor-and-patch:
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:
