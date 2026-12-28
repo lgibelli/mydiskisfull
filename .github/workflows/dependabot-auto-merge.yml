@@ -69,6 +69,9 @@ jobs:
                   return ["GitHub Actions are updated by hand"]
               if any((c["author"] or {}).get("login") != "dependabot[bot]" for c in commits):
                   return ["someone else added a commit"]
+              # Only the first commit is verified and read.
+              if len(commits) != 1:
+                  return ["it has more than one commit"]
               message = commits[0]["commit"]["message"]
               names = set(re.findall(r"^- dependency-name: \"?([^\"\n]+?)\"?$", message, re.M))
               changes = re.findall(r"^Updates `([^`]+)` from (\S+) to (\S+)$", message, re.M)
@@ -98,13 +101,15 @@ jobs:
           fi
           gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR"
 
+      # After a failure above too: a commit that replaced Dependabot's fails the
+      # verification, and auto-merge may be on from before.
       - name: Leave it for a person
-        if: steps.rule.outputs.merge != 'true'
+        if: ${{ !cancelled() && steps.rule.outputs.merge != 'true' }}
         env:
           WHY: ${{ steps.rule.outputs.why }}
           ACTION: ${{ github.event.action }}
         run: |
           gh pr merge --disable-auto "$PR" || true
           if [ "$ACTION" = opened ]; then
-            gh pr comment "$PR" --body "Not merging this by itself, please review it: $WHY"
+            gh pr comment "$PR" --body "Not merging this by itself, please review it: ${WHY:-its commit could not be verified}"
           fi
